@@ -1,0 +1,22 @@
+menu "XiaoA Configuration"
+
+    config XIAOA_CONSOLE_TEST
+        bool "Enable console test commands"
+        default y
+        help
+            Enable serial console test commands (A1/B1/D1/E2/HELP etc.)
+            for development. Disable for production release.
+
+    config XIAOA_WIFI_SSID
+        string "WiFi SSID"
+        default "wuyizhiyi_5G"
+        help
+            WiFi network name for AI features.
+
+    config XIAOA_WIFI_PASSWORD
+        string "WiFi Password"
+        default "wyu3.14159267"
+        help
+            WiFi network password.
+
+endmenu
