@@ -9,6 +9,17 @@ idf_component_register(
         "src/A_1_7_env_read.c"
         "src/A_1_8_button.c"
         "src/A_1_9_sensor_error.c"
-    INCLUDE_DIRS "include"
-    REQUIRES freertos log driver esp_adc
+
+        "bmi270/bmi2.c"
+        "bmi270/bmi270.c"
+
+    INCLUDE_DIRS
+        "include"
+        "bmi270"
+
+    REQUIRES
+        freertos
+        log
+        driver
+        esp_adc
 )
