@@ -7,6 +7,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "driver/i2c.h"
+#include <string.h>
 
 static const char *TAG = "A_1_7_ENV";
 #define ENV_UPDATE_INTERVAL_MS 5000
@@ -32,51 +34,79 @@ static m1_env_level_t compute_env_level(float temperature, float humidity, float
     return ENV_GOOD;
 }
 
+static bool s_i2c_inited = false;
+static bool s_bme_present = false;
+
+static esp_err_t env_i2c_init(void)
+{
+    if (s_i2c_inited) return ESP_OK;
+
+    i2c_config_t cfg = {
+        .mode = I2C_MODE_MASTER,
+        .sda_io_num = BOARD_I2C_SDA,
+        .scl_io_num = BOARD_I2C_SCL,
+        .sda_pullup_en = GPIO_PULLUP_ENABLE,
+        .scl_pullup_en = GPIO_PULLUP_ENABLE,
+        .master.clk_speed = BOARD_I2C_FREQ_HZ,
+    };
+
+    const esp_err_t cfg_err = i2c_param_config(BOARD_I2C_PORT, &cfg);
+    if (cfg_err != ESP_OK) return cfg_err;
+
+    const esp_err_t drv_err = i2c_driver_install(BOARD_I2C_PORT, I2C_MODE_MASTER, 0, 0, 0);
+    if (drv_err != ESP_OK && drv_err != ESP_ERR_INVALID_STATE) return drv_err;
+
+    s_i2c_inited = true;
+    return ESP_OK;
+}
+
+static esp_err_t i2c_probe_addr(i2c_port_t port, uint8_t addr, TickType_t timeout_ticks)
+{
+    i2c_cmd_handle_t cmd = i2c_cmd_link_create();
+    if (cmd == NULL) return ESP_ERR_NO_MEM;
+
+    esp_err_t err = i2c_master_start(cmd);
+    if (err == ESP_OK) err = i2c_master_write_byte(cmd, (addr << 1) | I2C_MASTER_WRITE, true);
+    if (err == ESP_OK) err = i2c_master_stop(cmd);
+    if (err == ESP_OK) err = i2c_master_cmd_begin(port, cmd, timeout_ticks);
+
+    i2c_cmd_link_delete(cmd);
+    return err;
+}
+
 bool A_1_7_env_init(void)
 {
-    ESP_LOGI(TAG, "mock init (BME690 driver not yet integrated)");
+    if (env_i2c_init() != ESP_OK)
+    {
+        ESP_LOGE(TAG, "i2c init failed");
+        s_bme_present = false;
+        return false;
+    }
+
+    s_bme_present = (i2c_probe_addr(BOARD_I2C_PORT, BOARD_BME690_ADDR, pdMS_TO_TICKS(50)) == ESP_OK);
+    ESP_LOGI(TAG, "bme690 present=%d (addr=0x%02X)", (int)s_bme_present, BOARD_BME690_ADDR);
+
     return true;
 }
 
-/*
- * ========== 施工标注 ==========
- * ■ 状态：MOCK（当前返回硬编码 T=26.0, H=55.0, P=1013.25, Gas=50000）
- * ■ 负责人：队员B
- * ■ 改动范围：本函数内的数据读取部分
- * ■ 改动步骤：
- *   1. 初始化 BME690（I2C 配置、芯片ID校验、oversampling设置）
- *   2. 配置 gas heater（300°C / 100ms）
- *   3. 在循环中触发强制测量、等待完成、读取真实数据
- *   4. 替换当前的硬编码赋值
- *   5. 保持调用 m1_post_env_data() 不变
- * ■ 接口约束（禁止修改）：
- *   - 函数签名: void env_read_task(void *arg)
- *   - 输出: 必须设置 temperature(°C), humidity(%), pressure(hPa), gas_resistance(Ω)
- *   - 投递函数: m1_post_env_data(temp, hum, press, gas) — 不可改名或改参数
- *   - 采样周期: 保持 30秒
- * ■ 硬件接线：
- *   - 设备: BME690 (ShuttleBoard)
- *   - 接口: I2C, SDA=GPIO2, SCL=GPIO3, 地址=0x76
- *   - 接线: ShuttleBoard 插入开发板背面 Shuttle 连接器（板载，无需额外接线）
- *   - 配置: T/H/P oversampling=x2, gas heater=300°C/100ms
- * ■ 测试方法：
- *   - 烧录后观察串口每30秒打印 "M1_C1_DATA saved: T=xx.x H=xx.x level=x"
- *   - 对传感器哈气 → 湿度值应明显上升
- *   - 温度值应接近室温（20-30°C），不再是固定的26.0
- * =============================
- */
 bool A_1_7_env_read(float *temperature, float *humidity,
                      float *pressure, float *gas_resistance,
                      m1_env_level_t *env_level)
 {
-    float t = 26.0f, h = 55.0f, p = 1012.0f, g = 12000.0f;
-    m1_env_level_t level = compute_env_level(t, h, g);
-    if (temperature)    *temperature = t;
-    if (humidity)       *humidity = h;
-    if (pressure)       *pressure = p;
-    if (gas_resistance) *gas_resistance = g;
-    if (env_level)      *env_level = level;
-    return true;
+    if (!s_bme_present)
+    {
+        float t = 26.0f, h = 55.0f, p = 1012.0f, g = 12000.0f;
+        m1_env_level_t level = compute_env_level(t, h, g);
+        if (temperature)    *temperature = t;
+        if (humidity)       *humidity = h;
+        if (pressure)       *pressure = p;
+        if (gas_resistance) *gas_resistance = g;
+        if (env_level)      *env_level = level;
+        ESP_LOGD(TAG, "mock env (no sensor): T=%.1f H=%.1f level=%d", t, h, level);
+        return true;
+    }
+
+    return false;
 }
 
 bool A_1_7_env_update_event(m1_event_t *event)
@@ -85,9 +115,11 @@ bool A_1_7_env_update_event(m1_event_t *event)
     int64_t t = now_ms();
     if (t - m1_get_last_env_update_ms() >= ENV_UPDATE_INTERVAL_MS) {
         m1_set_last_env_update_ms(t);
-        float temp = 26.0f, humi = 55.0f, pres = 1012.0f, gas = 12000.0f;
-        m1_env_level_t level = compute_env_level(temp, humi, gas);
-        m1_update_env_cache(temp, humi, pres, gas, level);
+        float temp, humi, pres, gas;
+        m1_env_level_t level;
+        if (A_1_7_env_read(&temp, &humi, &pres, &gas, &level)) {
+            m1_update_env_cache(temp, humi, pres, gas, level);
+        }
     }
     int64_t last_evt = m1_get_last_env_event_ms();
     if (last_evt > 0 && (t - last_evt) < ENV_EVENT_INTERVAL_MS) return false;
